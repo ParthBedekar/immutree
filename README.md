@@ -1,37 +1,21 @@
-# 🌳 ImmuTree — Persistent Tree Engine for Java
+# ImmuTree — Persistent Tree Engine for Java
 
-> A high-performance **immutable (persistent) tree library** for Java, built using structural sharing (path-copying).
+A persistent (immutable) tree library for Java, implemented using structural sharing via path-copying.
 
 ![Java](https://img.shields.io/badge/Java-17+-orange)
 ![Build](https://img.shields.io/badge/Build-Maven-blue)
 ![License](https://img.shields.io/badge/License-MIT-green)
 ![Status](https://img.shields.io/badge/Status-Active-success)
 
----
+## Overview
 
-## ✨ Why ImmuTree?
+Most tree implementations mutate in place: once a node changes, the prior state is lost. ImmuTree takes a different approach. Every modification produces a new version of the tree while preserving all previous versions, without copying the entire structure on each change.
 
-Traditional tree structures mutate in place — once changed, the previous state is gone.
+This is achieved through structural sharing, the same principle used by Git and by persistent data structures in languages like Clojure and Scala.
 
-**ImmuTree does the opposite.**
+## Persistence and Path-Copying
 
-Every modification:
-- creates a **new version of the tree**
-- preserves **all previous versions**
-- avoids unnecessary copying via **structural sharing**
-
-👉 Think Git, but for trees.
-
----
-
-## 🧠 What “Persistent” Actually Means
-
-A persistent data structure **never overwrites itself**.
-
-Instead of modifying nodes directly, ImmuTree uses **path-copying**:
-
-- Only nodes along the modification path are recreated
-- All other subtrees are reused (shared)
+A persistent data structure never overwrites its own nodes. Instead, ImmuTree uses path-copying: when a node is modified, only the nodes along the path from the root to that node are recreated. Every other subtree is left untouched and shared between versions.
 
 ```
 Version 1              Version 2
@@ -42,27 +26,21 @@ Version 1              Version 2
 D   E                  D'  E
 ```
 
-✔ Minimal memory overhead  
-✔ O(depth) updates  
-✔ Instant time-travel to any version  
+This keeps updates proportional to tree depth rather than tree size, and keeps memory overhead low since unaffected subtrees are never duplicated.
 
----
+## Features
 
-## 🚀 Features
+- Persistent N-ary tree
+- Persistent binary tree
+- Structural sharing for efficient memory use
+- DFS, BFS, and in-order traversal
+- Version tracking with the ability to retrieve any prior state
+- Predicate-based node search (`findAll`)
+- Node lookup by `NodeID`
+- Binary tree structural constraints enforced with dedicated exceptions
+- Documented public API
 
-- 🌲 Persistent **N-ary tree**
-- 🌿 Persistent **Binary tree**
-- ♻️ Structural sharing (efficient memory usage)
-- 🔁 DFS, BFS, and In-order traversal
-- 🕓 Versioning & time-travel
-- 🔍 Predicate-based search (`findAll`)
-- 🧩 Node lookup via `NodeID`
-- ⚠️ Strict binary constraints with exceptions
-- 📚 Fully documented public API
-
----
-
-## 📦 Installation
+## Installation
 
 ```xml
 <dependency>
@@ -72,11 +50,9 @@ D   E                  D'  E
 </dependency>
 ```
 
----
+## Usage
 
-## ⚡ Quick Start
-
-### 🌲 N-ary Tree
+### N-ary Tree
 
 ```java
 import io.github.ParthBedekar.api.*;
@@ -97,9 +73,7 @@ PersistentDataNode<String> old =
         tree.getVersionManager().getVersion("v1").orElseThrow();
 ```
 
----
-
-### 🌿 Binary Tree
+### Binary Tree
 
 ```java
 BinaryTree<String, Integer> tree =
@@ -113,24 +87,20 @@ tree.addLeftChild(left, 3);
 tree.addRightChild(left, 7);
 ```
 
----
+## Core Concepts
 
-## 🧩 Core Concepts
+### TreeFactory
 
-### 🏗 TreeFactory
-
-Single entry point for creating trees:
+Single entry point for tree creation:
 
 ```java
 TreeFactory.createTree(data, TreeType.N_ARY);
 TreeFactory.createTree(data, TreeType.BINARY);
 ```
 
----
+### PersistentTree
 
-### 🌳 PersistentTree
-
-Core interface:
+Core interface, implemented by both tree types:
 
 - `addChild(...)`
 - `update(...)`
@@ -140,47 +110,37 @@ Core interface:
 - `getVersionManager()`
 - `getNodeManager()`
 
----
+### BinaryTree
 
-### 🌿 BinaryTree (extends PersistentTree)
-
-Adds:
+Extends `PersistentTree` with:
 
 - `addLeftChild(...)`
 - `addRightChild(...)`
 - `inOrderIterator()`
 
----
-
-### 🔍 NodeManager
+### NodeManager
 
 ```java
 tree.getNodeManager().getNode(id);
 tree.getNodeManager().findAll(predicate);
 ```
 
----
-
-### 🕓 VersionManager
+### VersionManager
 
 ```java
 tree.getVersionManager().addVersion("v1", root);
 tree.getVersionManager().getVersion("v1");
 ```
 
----
+## Traversals
 
-## 🔁 Traversals
+| Type     | Order                                |
+|----------|---------------------------------------|
+| DFS      | Root, then children                  |
+| BFS      | Level-order                          |
+| In-order | Left, then root, then right (binary only) |
 
-| Type | Order |
-|------|------|
-| DFS  | Root → Children |
-| BFS  | Level-order |
-| In-order | Left → Root → Right (Binary only) |
-
----
-
-## 🧪 Versioning Example
+## Versioning Example
 
 ```java
 NodeID a = tree.addChild(tree.getRoot().getID(), "A");
@@ -192,25 +152,19 @@ PersistentDataNode<String> old =
     tree.getVersionManager().getVersion("v1").orElseThrow();
 ```
 
----
-
-## ⚠️ Exceptions
+## Exceptions
 
 - `NodeNotFoundException`
 - `NodePositionOccupiedException`
 
----
-
-## 🧵 Thread Safety
+## Thread Safety
 
 | Component | Thread-safe |
-|----------|------------|
-| Nodes | ✅ Yes (immutable) |
-| Trees | ❌ No |
+|-----------|-------------|
+| Nodes     | Yes (immutable) |
+| Trees     | No |
 
----
-
-## 📁 Project Structure
+## Project Structure
 
 ```
 immutree
@@ -219,50 +173,29 @@ immutree
 └── utils
 ```
 
----
+## Use Cases
 
-## 💡 Use Cases
-
-- Undo/Redo systems
+- Undo/redo systems
 - Versioned data models
 - Compiler ASTs
 - Collaborative editors
 - Time-travel debugging
 
----
+## Roadmap
 
-## 🛣 Roadmap
+- Kotlin support
+- Serialization support
+- Persistent graphs
+- Concurrent-safe tree wrapper
 
-- [ ] Kotlin support
-- [ ] Serialization support
-- [ ] Persistent Graphs
-- [ ] Concurrent-safe tree wrapper
+## Contributing
 
----
+Pull requests are welcome. For significant changes, please open an issue first to discuss the proposed change.
 
-## 📜 License
+## License
 
 MIT License — free to use, modify, and distribute.
 
----
+## Author
 
-## 🙌 Contributing
-
-Pull requests are welcome. For major changes, open an issue first.
-
----
-
-## ⭐ Support
-
-If you found this useful:
-
-👉 Star the repo  
-👉 Share it  
-👉 Use it in your projects  
-
----
-
-## 👨‍💻 Author
-
-**Parth Bedekar**  
-Building systems that don’t forget their past.
+Parth Bedekar
