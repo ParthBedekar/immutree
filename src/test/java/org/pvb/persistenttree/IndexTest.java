@@ -6,8 +6,7 @@ import org.pvb.persistenttree.api.Enums.TreeType;
 import org.pvb.persistenttree.api.Exceptions.NodeNotFoundException;
 import org.pvb.persistenttree.core.TreeFactory;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class IndexTest {
