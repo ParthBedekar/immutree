@@ -8,7 +8,9 @@ import org.pvb.persistenttree.api.NodeID;
 import org.pvb.persistenttree.api.PersistentDataNode;
 import org.pvb.persistenttree.api.PersistentTree;
 import org.pvb.persistenttree.core.TreeFactory;
-
+import org.pvb.persistenttree.api.BinaryDataNode;
+import org.pvb.persistenttree.api.BinaryTree;
+import org.pvb.persistenttree.core.PBinaryDataNode;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -37,6 +39,11 @@ public class TreeSerializer<K, T> {
     private TreeNode<T> toTreeNode(PersistentDataNode<T> node) {
         if (node == null) return null;
         List<TreeNode<T>> children = new ArrayList<>();
+        if (node instanceof BinaryDataNode<T> binary) {
+            children.add(toTreeNode(binary.getLeft()));
+            children.add(toTreeNode(binary.getRight()));
+            return new TreeNode<>(node.getID().id(), node.getData(), children);
+        }
         for (PersistentDataNode<T> child : node.getChildren()) {
             children.add(toTreeNode(child));
         }
@@ -57,10 +64,20 @@ public class TreeSerializer<K, T> {
     private PersistentTree<K, T> fromTreeNode(TreeNode<T> root, TreeType type) {
         NodeID rootId = new NodeID(root.getNodeId());
         PersistentTree<K, T> tree = TreeFactory.createTreeWithId(root.getData(), rootId, type);
-        rebuildChildren(tree, rootId, root.getChildren());
-        return tree;
+        if (type == TreeType.BINARY) {
+            BinaryTree<K, T> binary = (BinaryTree<K, T>) tree;
+            binary.setLeft(rootId, toBinaryNode(root.getChildren().get(0)));
+            binary.setRight(rootId, toBinaryNode(root.getChildren().get(1)));
+        } else {
+            rebuildChildren(tree, rootId, root.getChildren());
+        }        return tree;
     }
-
+    private BinaryDataNode<T> toBinaryNode(TreeNode<T> node) {
+        if (node == null) return null;
+        return new PBinaryDataNode<>(new NodeID(node.getNodeId()), node.getData(),
+                toBinaryNode(node.getChildren().get(0)),
+                toBinaryNode(node.getChildren().get(1)));
+    }
     private void rebuildChildren(PersistentTree<K, T> tree, NodeID parentId, List<TreeNode<T>> children) {
         if (children == null) return;
         for (TreeNode<T> child : children) {
