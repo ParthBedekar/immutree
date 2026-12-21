@@ -4,6 +4,10 @@ import org.pvb.persistenttree.api.*;
 import org.pvb.persistenttree.api.Exceptions.NodeNotFoundException;
 import org.pvb.persistenttree.api.Exceptions.NodePositionOccupiedException;
 
+import java.util.*;
+import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
+
 /**
  * The primary implementation of {@link BinaryTree}, providing a fully persistent binary
  * tree backed by <b>path-copying</b> (structural sharing).
@@ -94,6 +98,9 @@ import org.pvb.persistenttree.api.Exceptions.NodePositionOccupiedException;
  */
 public class PersistentBinaryTree<K, T> implements BinaryTree<K, T> {
 
+    /** Child ID -> parent ID for every node in the current tree (the root maps to null). */
+    private final Map<NodeID, NodeID> parents = new HashMap<>();
+
     /**
      * The root of the current tree version, typed as {@link BinaryDataNode} so that
      * binary-specific accessors ({@link BinaryDataNode#getLeft()},
@@ -131,19 +138,24 @@ public class PersistentBinaryTree<K, T> implements BinaryTree<K, T> {
      *
      * @param data the data payload for the root node; may be {@code null}
      */
-    PersistentBinaryTree(T data) {
-        this(NodeID.generateUUID(), data);
-    }
     PersistentBinaryTree(BinaryDataNode<T> existingRoot) {
         this.root = existingRoot;
         this.nodeManager = new DefaultNodeManager<>(existingRoot);
         this.versionManager = new DefaultVersionManager<>();
+        index(root, null);
     }
+
+    PersistentBinaryTree(T data) {
+        this(NodeID.generateUUID(), data);
+    }
+
     PersistentBinaryTree(NodeID rootId, T data) {
         this.root = new PBinaryDataNode<>(rootId, data);
         this.nodeManager = new DefaultNodeManager<>(root);
         this.versionManager = new DefaultVersionManager<>();
+        index(root, null);
     }
+
     // -------------------------------------------------------------------------
     // Manager accessors
     // -------------------------------------------------------------------------
@@ -186,52 +198,113 @@ public class PersistentBinaryTree<K, T> implements BinaryTree<K, T> {
         ((DefaultNodeManager<T>) nodeManager).updateRoot(newRoot);
     }
 
+    private void requireNode(NodeID id) {
+        if (!parents.containsKey(id)) {
+            throw new NodeNotFoundException("Node not found with ID: " + id.id());
+        }
+    }
+
+    /** IDs from the node at {@code id} up to, but excluding, the root; top first. */
+    private Deque<NodeID> pathTo(NodeID id) {
+        Deque<NodeID> path = new ArrayDeque<>();
+        for (NodeID p = id; p != null; p = parents.get(p)) path.push(p);
+        path.pop();
+        return path;
+    }
+
+    private BinaryDataNode<T> find(NodeID id) {
+        BinaryDataNode<T> current = root;
+        for (NodeID next : pathTo(id)) current = isLeft(current, next) ? current.getLeft() : current.getRight();
+        return current;
+    }
+
+    private boolean isLeft(BinaryDataNode<T> parent, NodeID child) {
+        return parent.getLeft() != null && parent.getLeft().getID().equals(child);
+    }
+
+    /** Path-copies from the root to {@code id}. A null result removes the node. Returns the old node. */
+    private BinaryDataNode<T> replace(NodeID id, UnaryOperator<BinaryDataNode<T>> change) {
+        Deque<BinaryDataNode<T>> nodes = new ArrayDeque<>();
+        Deque<Boolean> wentLeft = new ArrayDeque<>();
+        BinaryDataNode<T> current = root;
+        for (NodeID next : pathTo(id)) {
+            boolean left = isLeft(current, next);
+            nodes.push(current);
+            wentLeft.push(left);
+            current = left ? current.getLeft() : current.getRight();
+        }
+        BinaryDataNode<T> updated = change.apply(current);
+        while (!nodes.isEmpty()) {
+            BinaryDataNode<T> node = nodes.pop();
+            boolean left = wentLeft.pop();
+            updated = new PBinaryDataNode<>(node.getID(), node.getData(),
+                    left ? updated : node.getLeft(), left ? node.getRight() : updated);
+        }
+        syncRoot(updated);
+        return current;
+    }
+
+    private static <T> BinaryDataNode<T> withChild(BinaryDataNode<T> n, BinaryDataNode<T> child, boolean left) {
+        return new PBinaryDataNode<>(n.getID(), n.getData(),
+                left ? child : n.getLeft(), left ? n.getRight() : child);
+    }
+
+    private NodeID insert(NodeID parentID, NodeID childID, T data, boolean left) {
+        if (parents.containsKey(childID)) {
+            throw new IllegalArgumentException("Duplicate node ID: " + childID.id());
+        }
+        replace(parentID, p -> withChild(p, new PBinaryDataNode<>(childID, data), left));
+        parents.put(childID, parentID);
+        return childID;
+    }
+
+    private PersistentDataNode<T> setChild(NodeID parentID, BinaryDataNode<T> child, boolean left) {
+        requireNode(parentID);
+        BinaryDataNode<T> parent = find(parentID);
+        BinaryDataNode<T> old = left ? parent.getLeft() : parent.getRight();
+
+        // Validate before changing anything: incoming IDs must not exist outside the old subtree.
+        Set<NodeID> replaced = new HashSet<>();
+        walk(old, node -> replaced.add(node.getID()));
+        Set<NodeID> incoming = new HashSet<>();
+        walk(child, node -> {
+            NodeID id = node.getID();
+            if (!incoming.add(id) || (parents.containsKey(id) && !replaced.contains(id))) {
+                throw new IllegalArgumentException("Duplicate node ID: " + id.id());
+            }
+        });
+
+        replace(parentID, p -> withChild(p, child, left));
+        unindex(old);
+        index(child, parentID);
+        return root;
+    }
+
+    private void walk(PersistentDataNode<T> start, Consumer<PersistentDataNode<T>> visit) {
+        if (start == null) return;
+        Deque<PersistentDataNode<T>> stack = new ArrayDeque<>();
+        stack.push(start);
+        while (!stack.isEmpty()) {
+            PersistentDataNode<T> node = stack.pop();
+            visit.accept(node);
+            node.getChildren().forEach(stack::push);
+        }
+    }
+
+    private void index(PersistentDataNode<T> start, NodeID parentID) {
+        if (start == null) return;
+        parents.put(start.getID(), parentID);
+        walk(start, node ->
+                node.getChildren().forEach(c -> parents.put(c.getID(), node.getID())));
+    }
+
+    private void unindex(PersistentDataNode<T> start) {
+        walk(start, node -> parents.remove(node.getID()));
+    }
+
     // -------------------------------------------------------------------------
     // update
     // -------------------------------------------------------------------------
-
-    /**
-     * Recursively searches for the node with {@code id} and, when found, returns a
-     * new {@link PBinaryDataNode} with the same {@link NodeID}, same left/right children,
-     * but with {@code newData} as the payload. All ancestors are recreated (path-copying).
-     *
-     * <h4>Algorithm</h4>
-     * <ol>
-     *   <li>If {@code node} is {@code null}, return {@code null} (exhausted branch).</li>
-     *   <li>If this node's ID matches {@code id}, return a new
-     *       {@link PBinaryDataNode} with {@code newData}, same left and right.</li>
-     *   <li>Recurse left and right:
-     *     <ul>
-     *       <li>If neither subtree produced a change, return {@code node} unchanged
-     *           (structural sharing).</li>
-     *       <li>If the left subtree changed, return a new node with the updated left
-     *           and the original right.</li>
-     *       <li>If the right subtree changed, return a new node with the original left
-     *           and the updated right.</li>
-     *     </ul>
-     *   </li>
-     * </ol>
-     *
-     * @param id      the target {@link NodeID}
-     * @param node    the current subtree root; may be {@code null}
-     * @param newData the data to assign to the matched node
-     * @return the updated subtree root, or the original {@code node} if unchanged
-     */
-    private BinaryDataNode<T> updateHelper(NodeID id, BinaryDataNode<T> node, T newData) {
-        if (node == null) return null;
-
-        if (node.getID().equals(id)) {
-            return new PBinaryDataNode<>(id, newData, node.getLeft(), node.getRight());
-        }
-
-        BinaryDataNode<T> newLeft  = updateHelper(id, node.getLeft(),  newData);
-        BinaryDataNode<T> newRight = updateHelper(id, node.getRight(), newData);
-
-        if (newLeft == node.getLeft() && newRight == node.getRight()) {
-            return node; // nothing changed in this subtree
-        }
-        return new PBinaryDataNode<>(node.getID(), node.getData(), newLeft, newRight);
-    }
 
     /**
      * {@inheritDoc}
@@ -247,81 +320,15 @@ public class PersistentBinaryTree<K, T> implements BinaryTree<K, T> {
      */
     @Override
     public PersistentDataNode<T> update(NodeID id, T data) {
-        BinaryDataNode<T> newRoot = updateHelper(id, this.root, data);
-        if (newRoot == this.root) {
-            throw new NodeNotFoundException("Node not found with ID: " + id.id());
-        }
-        syncRoot(newRoot);
-        return newRoot;
+        requireNode(id);
+        replace(id, n -> new PBinaryDataNode<>(id, data, n.getLeft(), n.getRight()));
+        return root;
     }
 
     // -------------------------------------------------------------------------
     // addChild (generic — fills left first, then right)
     // -------------------------------------------------------------------------
 
-    /**
-     * Internal carrier used by {@link #addChildHelper} to propagate the new child's
-     * {@link NodeID} and the updated subtree root upward through the recursion.
-     */
-    private record NewChild<T>(NodeID id, BinaryDataNode<T> node) {}
-
-    /**
-     * Recursively searches for the parent with {@code parentID} and adds a new child
-     * to the first available slot (left before right).
-     *
-     * <h4>Algorithm</h4>
-     * <ol>
-     *   <li>If {@code node} is {@code null}, return {@code null} (not found here).</li>
-     *   <li>If this node's ID matches {@code parentID}:
-     *     <ul>
-     *       <li>If the left slot is empty, place the new child there.</li>
-     *       <li>Else if the right slot is empty, place the new child there.</li>
-     *       <li>Else throw {@link NodePositionOccupiedException}.</li>
-     *     </ul>
-     *   </li>
-     *   <li>Otherwise, recurse left then right. Return a {@link NewChild} with the
-     *       updated subtree if the parent was found in either branch.</li>
-     * </ol>
-     *
-     * @param parentID the target parent {@link NodeID}
-     * @param data     the data for the new child node
-     * @param node     the current subtree root; may be {@code null}
-     * @return a {@link NewChild} with the new child's ID and the updated subtree root,
-     *         or {@code null} if {@code parentID} was not found in this subtree
-     * @throws NodePositionOccupiedException if both slots of the matched parent are full
-     */
-    private NewChild<T> addChildHelper(NodeID parentID, NodeID newId, T data, BinaryDataNode<T> node) {
-        if (node == null) return null;
-
-        if (node.getID().equals(parentID)) {
-            PBinaryDataNode<T> newChild = new PBinaryDataNode<>(newId, data);
-
-            if (node.getLeft() == null) {
-                return new NewChild<>(newId,
-                        new PBinaryDataNode<>(node.getID(), node.getData(), newChild, node.getRight()));
-            } else if (node.getRight() == null) {
-                return new NewChild<>(newId,
-                        new PBinaryDataNode<>(node.getID(), node.getData(), node.getLeft(), newChild));
-            } else {
-                throw new NodePositionOccupiedException(
-                        "Both left and right slots are occupied for node: " + parentID.id());
-            }
-        }
-
-        NewChild<T> leftResult = addChildHelper(parentID, newId, data, node.getLeft());
-        if (leftResult != null) {
-            return new NewChild<>(leftResult.id(),
-                    new PBinaryDataNode<>(node.getID(), node.getData(), leftResult.node(), node.getRight()));
-        }
-
-        NewChild<T> rightResult = addChildHelper(parentID, newId, data, node.getRight());
-        if (rightResult != null) {
-            return new NewChild<>(rightResult.id(),
-                    new PBinaryDataNode<>(node.getID(), node.getData(), node.getLeft(), rightResult.node()));
-        }
-
-        return null;
-    }
     /**
      * {@inheritDoc}
      *
@@ -331,67 +338,14 @@ public class PersistentBinaryTree<K, T> implements BinaryTree<K, T> {
      * @throws NodeNotFoundException         if no node with {@code parentID} exists
      * @throws NodePositionOccupiedException if both child slots of the parent are full
      */
-
+    @Override
+    public NodeID addChild(NodeID parentID, T data) {
+        return addChildWithId(parentID, NodeID.generateUUID(), data);
+    }
 
     // -------------------------------------------------------------------------
     // addLeftChild
     // -------------------------------------------------------------------------
-
-    /**
-     * Recursively searches for the parent with {@code parentID} and inserts a new
-     * child into the <b>left slot</b> specifically.
-     *
-     * <h4>Algorithm</h4>
-     * <ol>
-     *   <li>If {@code node} is {@code null}, return {@code null}.</li>
-     *   <li>If this node's ID matches {@code parentID}:
-     *     <ul>
-     *       <li>If the left slot is already occupied, throw
-     *           {@link NodePositionOccupiedException}.</li>
-     *       <li>Otherwise create a new child and return the recreated parent with it
-     *           in the left slot, preserving the existing right child.</li>
-     *     </ul>
-     *   </li>
-     *   <li>Recurse left then right, rebuilding the path if found in either branch.</li>
-     * </ol>
-     *
-     * @param parentID the target parent {@link NodeID}
-     * @param data     the data for the new left child
-     * @param node     the current subtree root
-     * @return a {@link NewChild} with the ID and updated subtree, or {@code null}
-     *         if {@code parentID} was not in this subtree
-     * @throws NodePositionOccupiedException if the parent's left slot is occupied
-     */
-    private NewChild<T> addLeftHelper(NodeID parentID, T data, BinaryDataNode<T> node) {
-        if (node == null) return null;
-
-        if (node.getID().equals(parentID)) {
-            if (node.getLeft() != null) {
-                throw new NodePositionOccupiedException(
-                        "Left slot is already occupied for node: " + parentID.id());
-            }
-            NodeID newId = NodeID.generateUUID();
-            PBinaryDataNode<T> newChild = new PBinaryDataNode<>(newId, data);
-            return new NewChild<>(newId,
-                    new PBinaryDataNode<>(node.getID(), node.getData(), newChild, node.getRight()));
-        }
-
-        NewChild<T> leftResult = addLeftHelper(parentID, data, node.getLeft());
-        if (leftResult != null) {
-            return new NewChild<>(leftResult.id(),
-                    new PBinaryDataNode<>(node.getID(), node.getData(),
-                            leftResult.node(), node.getRight()));
-        }
-
-        NewChild<T> rightResult = addLeftHelper(parentID, data, node.getRight());
-        if (rightResult != null) {
-            return new NewChild<>(rightResult.id(),
-                    new PBinaryDataNode<>(node.getID(), node.getData(),
-                            node.getLeft(), rightResult.node()));
-        }
-
-        return null;
-    }
 
     /**
      * {@inheritDoc}
@@ -405,60 +359,17 @@ public class PersistentBinaryTree<K, T> implements BinaryTree<K, T> {
      */
     @Override
     public NodeID addLeftChild(NodeID parentID, T data) {
-        NewChild<T> result = addLeftHelper(parentID, data, this.root);
-        if (result == null) {
-            throw new NodeNotFoundException("Parent node not found with ID: " + parentID.id());
+        requireNode(parentID);
+        if (find(parentID).getLeft() != null) {
+            throw new NodePositionOccupiedException(
+                    "Left slot is already occupied for node: " + parentID.id());
         }
-        syncRoot(result.node());
-        return result.id();
+        return insert(parentID, NodeID.generateUUID(), data, true);
     }
 
     // -------------------------------------------------------------------------
     // addRightChild
     // -------------------------------------------------------------------------
-
-    /**
-     * Recursively searches for the parent with {@code parentID} and inserts a new
-     * child into the <b>right slot</b> specifically.
-     *
-     * <p>Mirrors {@link #addLeftHelper} but targets the right slot.</p>
-     *
-     * @param parentID the target parent {@link NodeID}
-     * @param data     the data for the new right child
-     * @param node     the current subtree root
-     * @return a {@link NewChild} with the ID and updated subtree, or {@code null}
-     * @throws NodePositionOccupiedException if the parent's right slot is occupied
-     */
-    private NewChild<T> addRightHelper(NodeID parentID, T data, BinaryDataNode<T> node) {
-        if (node == null) return null;
-
-        if (node.getID().equals(parentID)) {
-            if (node.getRight() != null) {
-                throw new NodePositionOccupiedException(
-                        "Right slot is already occupied for node: " + parentID.id());
-            }
-            NodeID newId = NodeID.generateUUID();
-            PBinaryDataNode<T> newChild = new PBinaryDataNode<>(newId, data);
-            return new NewChild<>(newId,
-                    new PBinaryDataNode<>(node.getID(), node.getData(), node.getLeft(), newChild));
-        }
-
-        NewChild<T> leftResult = addRightHelper(parentID, data, node.getLeft());
-        if (leftResult != null) {
-            return new NewChild<>(leftResult.id(),
-                    new PBinaryDataNode<>(node.getID(), node.getData(),
-                            leftResult.node(), node.getRight()));
-        }
-
-        NewChild<T> rightResult = addRightHelper(parentID, data, node.getRight());
-        if (rightResult != null) {
-            return new NewChild<>(rightResult.id(),
-                    new PBinaryDataNode<>(node.getID(), node.getData(),
-                            node.getLeft(), rightResult.node()));
-        }
-
-        return null;
-    }
 
     /**
      * {@inheritDoc}
@@ -472,57 +383,17 @@ public class PersistentBinaryTree<K, T> implements BinaryTree<K, T> {
      */
     @Override
     public NodeID addRightChild(NodeID parentID, T data) {
-        NewChild<T> result = addRightHelper(parentID, data, this.root);
-        if (result == null) {
-            throw new NodeNotFoundException("Parent node not found with ID: " + parentID.id());
+        requireNode(parentID);
+        if (find(parentID).getRight() != null) {
+            throw new NodePositionOccupiedException(
+                    "Right slot is already occupied for node: " + parentID.id());
         }
-        syncRoot(result.node());
-        return result.id();
+        return insert(parentID, NodeID.generateUUID(), data, false);
     }
 
     // -------------------------------------------------------------------------
     // setLeft / setRight
     // -------------------------------------------------------------------------
-
-    /**
-     * Recursively searches for the node with {@code parentID} and unconditionally
-     * replaces its left child with {@code newLeft}.
-     *
-     * <h4>Algorithm</h4>
-     * <ol>
-     *   <li>If {@code node} is {@code null}, return {@code null}.</li>
-     *   <li>If this node's ID matches {@code parentID}, return a new
-     *       {@link PBinaryDataNode} with {@code newLeft} in the left slot and the
-     *       existing right child preserved.</li>
-     *   <li>Recurse left then right, rebuilding the path if found.</li>
-     *   <li>If neither branch matched, return {@code null}.</li>
-     * </ol>
-     *
-     * @param parentID the target parent {@link NodeID}
-     * @param newLeft  the replacement for the left slot; may be {@code null}
-     * @param node     the current subtree root
-     * @return the updated subtree root, or {@code null} if not found
-     */
-    private BinaryDataNode<T> setLeftHelper(NodeID parentID, BinaryDataNode<T> newLeft,
-                                            BinaryDataNode<T> node) {
-        if (node == null) return null;
-
-        if (node.getID().equals(parentID)) {
-            return new PBinaryDataNode<>(node.getID(), node.getData(), newLeft, node.getRight());
-        }
-
-        BinaryDataNode<T> updatedLeft = setLeftHelper(parentID, newLeft, node.getLeft());
-        if (updatedLeft != node.getLeft()) {
-            return new PBinaryDataNode<>(node.getID(), node.getData(), updatedLeft, node.getRight());
-        }
-
-        BinaryDataNode<T> updatedRight = setLeftHelper(parentID, newLeft, node.getRight());
-        if (updatedRight != node.getRight()) {
-            return new PBinaryDataNode<>(node.getID(), node.getData(), node.getLeft(), updatedRight);
-        }
-
-        return null;
-    }
 
     /**
      * {@inheritDoc}
@@ -535,44 +406,7 @@ public class PersistentBinaryTree<K, T> implements BinaryTree<K, T> {
      */
     @Override
     public PersistentDataNode<T> setLeft(NodeID parentID, BinaryDataNode<T> newLeft) {
-        BinaryDataNode<T> newRoot = setLeftHelper(parentID, newLeft, this.root);
-        if (newRoot == null) {
-            throw new NodeNotFoundException("Node not found with ID: " + parentID.id());
-        }
-        syncRoot(newRoot);
-        return newRoot;
-    }
-
-    /**
-     * Recursively searches for the node with {@code parentID} and unconditionally
-     * replaces its right child with {@code newRight}.
-     *
-     * <p>Mirrors {@link #setLeftHelper} but targets the right slot.</p>
-     *
-     * @param parentID the target parent {@link NodeID}
-     * @param newRight the replacement for the right slot; may be {@code null}
-     * @param node     the current subtree root
-     * @return the updated subtree root, or {@code null} if not found
-     */
-    private BinaryDataNode<T> setRightHelper(NodeID parentID, BinaryDataNode<T> newRight,
-                                             BinaryDataNode<T> node) {
-        if (node == null) return null;
-
-        if (node.getID().equals(parentID)) {
-            return new PBinaryDataNode<>(node.getID(), node.getData(), node.getLeft(), newRight);
-        }
-
-        BinaryDataNode<T> updatedLeft = setRightHelper(parentID, newRight, node.getLeft());
-        if (updatedLeft != node.getLeft()) {
-            return new PBinaryDataNode<>(node.getID(), node.getData(), updatedLeft, node.getRight());
-        }
-
-        BinaryDataNode<T> updatedRight = setRightHelper(parentID, newRight, node.getRight());
-        if (updatedRight != node.getRight()) {
-            return new PBinaryDataNode<>(node.getID(), node.getData(), node.getLeft(), updatedRight);
-        }
-
-        return null;
+        return setChild(parentID, newLeft, true);
     }
 
     /**
@@ -586,12 +420,7 @@ public class PersistentBinaryTree<K, T> implements BinaryTree<K, T> {
      */
     @Override
     public PersistentDataNode<T> setRight(NodeID parentID, BinaryDataNode<T> newRight) {
-        BinaryDataNode<T> newRoot = setRightHelper(parentID, newRight, this.root);
-        if (newRoot == null) {
-            throw new NodeNotFoundException("Node not found with ID: " + parentID.id());
-        }
-        syncRoot(newRoot);
-        return newRoot;
+        return setChild(parentID, newRight, false);
     }
 
     // -------------------------------------------------------------------------
@@ -650,13 +479,9 @@ public class PersistentBinaryTree<K, T> implements BinaryTree<K, T> {
      */
     @Override
     public PersistentDataNode<T> removeNode(NodeID id) {
-        lastRemoveFound = false;
-        BinaryDataNode<T> newRoot = removeHelper(id, this.root);
-        if (!lastRemoveFound) {
-            throw new NodeNotFoundException("Node not found with ID: " + id.id());
-        }
-        syncRoot(newRoot);
-        return newRoot;
+        requireNode(id);
+        unindex(replace(id, n -> null));
+        return root;
     }
 
     /**
@@ -681,19 +506,15 @@ public class PersistentBinaryTree<K, T> implements BinaryTree<K, T> {
     }
 
     @Override
-    public NodeID addChild(NodeID parentID, T data) {
-        return addChildWithId(parentID, NodeID.generateUUID(), data);
+    public NodeID addChildWithId(NodeID parentID, NodeID childID, T data) {
+        requireNode(parentID);
+        BinaryDataNode<T> parent = find(parentID);
+        if (parent.getLeft() == null) return insert(parentID, childID, data, true);
+        if (parent.getRight() == null) return insert(parentID, childID, data, false);
+        throw new NodePositionOccupiedException(
+                "Both left and right slots are occupied for node: " + parentID.id());
     }
 
-    @Override
-    public NodeID addChildWithId(NodeID parentID, NodeID childID, T data) {
-        NewChild<T> result = addChildHelper(parentID, childID, data, this.root);
-        if (result == null) {
-            throw new NodeNotFoundException("Parent node not found with ID: " + parentID.id());
-        }
-        syncRoot(result.node());
-        return result.id();
-    }
     // -------------------------------------------------------------------------
     // Iterators
     // -------------------------------------------------------------------------
