@@ -122,7 +122,7 @@ public final class TreeFactory {
     }
     public static <K, T> PersistentTree<K, T> createTreeWithId(T data, NodeID rootId, TreeType type) {
         return switch (type) {
-            case BINARY -> new PersistentBinaryTree<>(data);
+            case BINARY -> new PersistentBinaryTree<>(rootId, data);
             default -> new PersistentNTree<>(rootId, data);
         };
     }

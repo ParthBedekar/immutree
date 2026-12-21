@@ -132,11 +132,14 @@ public class PersistentBinaryTree<K, T> implements BinaryTree<K, T> {
      * @param data the data payload for the root node; may be {@code null}
      */
     PersistentBinaryTree(T data) {
-        this.root = new PBinaryDataNode<>(NodeID.generateUUID(), data);
+        this(NodeID.generateUUID(), data);
+    }
+
+    PersistentBinaryTree(NodeID rootId, T data) {
+        this.root = new PBinaryDataNode<>(rootId, data);
         this.nodeManager = new DefaultNodeManager<>(root);
         this.versionManager = new DefaultVersionManager<>();
     }
-
     // -------------------------------------------------------------------------
     // Manager accessors
     // -------------------------------------------------------------------------
@@ -283,11 +286,10 @@ public class PersistentBinaryTree<K, T> implements BinaryTree<K, T> {
      *         or {@code null} if {@code parentID} was not found in this subtree
      * @throws NodePositionOccupiedException if both slots of the matched parent are full
      */
-    private NewChild<T> addChildHelper(NodeID parentID, T data, BinaryDataNode<T> node) {
+    private NewChild<T> addChildHelper(NodeID parentID, NodeID newId, T data, BinaryDataNode<T> node) {
         if (node == null) return null;
 
         if (node.getID().equals(parentID)) {
-            NodeID newId = NodeID.generateUUID();
             PBinaryDataNode<T> newChild = new PBinaryDataNode<>(newId, data);
 
             if (node.getLeft() == null) {
@@ -302,23 +304,20 @@ public class PersistentBinaryTree<K, T> implements BinaryTree<K, T> {
             }
         }
 
-        NewChild<T> leftResult = addChildHelper(parentID, data, node.getLeft());
+        NewChild<T> leftResult = addChildHelper(parentID, newId, data, node.getLeft());
         if (leftResult != null) {
             return new NewChild<>(leftResult.id(),
-                    new PBinaryDataNode<>(node.getID(), node.getData(),
-                            leftResult.node(), node.getRight()));
+                    new PBinaryDataNode<>(node.getID(), node.getData(), leftResult.node(), node.getRight()));
         }
 
-        NewChild<T> rightResult = addChildHelper(parentID, data, node.getRight());
+        NewChild<T> rightResult = addChildHelper(parentID, newId, data, node.getRight());
         if (rightResult != null) {
             return new NewChild<>(rightResult.id(),
-                    new PBinaryDataNode<>(node.getID(), node.getData(),
-                            node.getLeft(), rightResult.node()));
+                    new PBinaryDataNode<>(node.getID(), node.getData(), node.getLeft(), rightResult.node()));
         }
 
         return null;
     }
-
     /**
      * {@inheritDoc}
      *
@@ -328,15 +327,7 @@ public class PersistentBinaryTree<K, T> implements BinaryTree<K, T> {
      * @throws NodeNotFoundException         if no node with {@code parentID} exists
      * @throws NodePositionOccupiedException if both child slots of the parent are full
      */
-    @Override
-    public NodeID addChild(NodeID parentID, T data) {
-        NewChild<T> result = addChildHelper(parentID, data, this.root);
-        if (result == null) {
-            throw new NodeNotFoundException("Parent node not found with ID: " + parentID.id());
-        }
-        syncRoot(result.node());
-        return result.id();
-    }
+
 
     // -------------------------------------------------------------------------
     // addLeftChild
@@ -685,6 +676,20 @@ public class PersistentBinaryTree<K, T> implements BinaryTree<K, T> {
         return result;
     }
 
+    @Override
+    public NodeID addChild(NodeID parentID, T data) {
+        return addChildWithId(parentID, NodeID.generateUUID(), data);
+    }
+
+    @Override
+    public NodeID addChildWithId(NodeID parentID, NodeID childID, T data) {
+        NewChild<T> result = addChildHelper(parentID, childID, data, this.root);
+        if (result == null) {
+            throw new NodeNotFoundException("Parent node not found with ID: " + parentID.id());
+        }
+        syncRoot(result.node());
+        return result.id();
+    }
     // -------------------------------------------------------------------------
     // Iterators
     // -------------------------------------------------------------------------
