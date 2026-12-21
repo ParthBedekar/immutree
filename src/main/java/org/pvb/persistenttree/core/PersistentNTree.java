@@ -130,6 +130,11 @@ public class PersistentNTree<K, T> implements PersistentTree<K, T> {
         nodeManager = new DefaultNodeManager<>(root);
         versionManager = new DefaultVersionManager<>();
     }
+    PersistentNTree(PersistentDataNode<T> existingRoot) {
+        root = existingRoot;
+        nodeManager = new DefaultNodeManager<>(existingRoot);
+        versionManager = new DefaultVersionManager<>();
+    }
     /** {@inheritDoc} */
     @Override
     public NodeManager<T> getNodeManager() {

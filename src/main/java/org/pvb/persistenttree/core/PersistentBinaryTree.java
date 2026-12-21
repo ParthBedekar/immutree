@@ -134,7 +134,11 @@ public class PersistentBinaryTree<K, T> implements BinaryTree<K, T> {
     PersistentBinaryTree(T data) {
         this(NodeID.generateUUID(), data);
     }
-
+    PersistentBinaryTree(BinaryDataNode<T> existingRoot) {
+        this.root = existingRoot;
+        this.nodeManager = new DefaultNodeManager<>(existingRoot);
+        this.versionManager = new DefaultVersionManager<>();
+    }
     PersistentBinaryTree(NodeID rootId, T data) {
         this.root = new PBinaryDataNode<>(rootId, data);
         this.nodeManager = new DefaultNodeManager<>(root);

@@ -88,7 +88,8 @@ public class DfsIterator<T> implements PersistentIterator<T> {
      */
     DfsIterator(PersistentDataNode<T> root) {
         dfsStack = new Stack<>();
-        dfsStack.push(root);
+        if (root != null) dfsStack.push(root);
+
     }
 
     /**

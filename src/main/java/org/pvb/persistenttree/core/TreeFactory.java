@@ -2,6 +2,8 @@ package org.pvb.persistenttree.core;
 
 import org.pvb.persistenttree.api.BinaryTree;
 import org.pvb.persistenttree.api.NodeID;
+import org.pvb.persistenttree.api.BinaryDataNode;
+import org.pvb.persistenttree.api.PersistentDataNode;
 import org.pvb.persistenttree.api.PersistentTree;
 import org.pvb.persistenttree.api.Enums.TreeType;
 
@@ -118,6 +120,13 @@ public final class TreeFactory {
         return switch (type) {
             case BINARY -> new PersistentBinaryTree<>(data);
             default     -> new PersistentNTree<>(data);
+        };
+    }
+    /** Wraps an existing node structure; a null root gives an empty tree. */
+    public static <K, T> PersistentTree<K, T> createTreeFromRoot(PersistentDataNode<T> root, TreeType type) {
+        return switch (type) {
+            case BINARY -> new PersistentBinaryTree<>((BinaryDataNode<T>) root);
+            default -> new PersistentNTree<>(root);
         };
     }
     public static <K, T> PersistentTree<K, T> createTreeWithId(T data, NodeID rootId, TreeType type) {
