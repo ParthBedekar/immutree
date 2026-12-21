@@ -10,7 +10,7 @@
          ══════════════════════════════════════════════════════ -->
     <groupId>io.github.parthbedekar</groupId>
     <artifactId>immutree</artifactId>
-    <version>1.1.0</version>
+    <version>1.2.0</version>
     <packaging>jar</packaging>
 
     <!-- ══════════════════════════════════════════════════════
@@ -18,10 +18,10 @@
          ══════════════════════════════════════════════════════ -->
     <name>persistence-tree-engine</name>
     <description>
-        A Java library for fully persistent (immutable) N-ary and binary tree
+        A Java library for persistent (immutable) N-ary and binary tree
         data structures backed by structural sharing (path-copying). Every
-        mutating operation produces a new version of the tree while preserving
-        all prior versions intact.
+        mutating operation produces a new root while leaving previously
+        captured versions intact.
     </description>
     <url>https://github.com/ParthBedekar/immutree</url>
     <licenses>
@@ -55,18 +55,7 @@
             <version>1.37</version>
             <scope>test</scope>
         </dependency>
-        <dependency>
-            <groupId>junit</groupId>
-            <artifactId>junit</artifactId>
-            <version>RELEASE</version>
-            <scope>compile</scope>
-        </dependency>
-        <dependency>
-            <groupId>org.testng</groupId>
-            <artifactId>testng</artifactId>
-            <version>RELEASE</version>
-            <scope>compile</scope>
-        </dependency>
+
     </dependencies>
     <developers>
         <developer>
@@ -78,15 +67,15 @@
     </developers>
 
     <scm>
-        <connection>scm:git:git://github.com/ParthBEdekar/persistence-tree-engine.git</connection>
-        <developerConnection>scm:git:ssh://github.com/ParthBedekar/persistence-tree-engine.git</developerConnection>
-        <url>https://github.com/ParthBedekar/persistence-tree-engine</url>
-        <tag>v1.1.0</tag>
+        <connection>scm:git:git://github.com/ParthBedekar/immutree.git</connection>
+        <developerConnection>scm:git:ssh://git@github.com/ParthBedekar/immutree.git</developerConnection>
+        <url>https://github.com/ParthBedekar/immutree</url>
+        <tag>v1.2.0</tag>
     </scm>
 
     <issueManagement>
         <system>GitHub Issues</system>
-        <url>https://github.com/ParthBedekar/persistence-tree-engine/issues</url>
+        <url>https://github.com/ParthBedekar/immutree/issues</url>
     </issueManagement>
 
     <!-- ══════════════════════════════════════════════════════

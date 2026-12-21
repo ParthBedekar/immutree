@@ -62,23 +62,27 @@ import org.pvb.persistenttree.api.Exceptions.NodeNotFoundException;
  * tree.update(child1, "Updated-Child-1");
  *
  * // 5. Retrieve the previous version — child1 still holds "Child-1" here
- * PersistentDataNode<String> v1Root =
- *         tree.getVersionManager().getVersion("v1").orElseThrow();
- *
- * // 6. Traverse the current version depth-first
- * PersistentIterator<String> it = tree.dfsIterator();
+ *   <li>Update: O(d · w) — parent-ID index walks to the root, then copies only that
+ *       path (d = depth, w = children per node on the path)</li>
+ *   <li>Add child: O(d · w) — same index-assisted path copy</li>
+ *   <li>Remove node: O(d · w) plus the removed subtree's index entries</li>
+ *   <li>DFS / BFS traversal: O(n)</li>
+ *   <li>Node lookup ({@link NodeManager#getNode}): O(n)</li>
  * while (it.hasNext()) {
  *     System.out.println(it.next().getData());
  * }
  * }</pre>
  *
- * <h2>Exception Behaviour</h2>
- * <p>
- * All mutating operations ({@link #update}, {@link #addChild}, {@link #removeNode}) throw
- * {@link NodeNotFoundException} — an unchecked exception — when the target or parent node
- * cannot be found in the current version of the tree. Callers are encouraged to either
- * validate IDs before use or handle this exception at an appropriate boundary.
- * </p>
+ * <h2>Performance Characteristics</h2>
+ * <ul>
+ *   <li>Update: O(d) — parent-ID index walks to the root, then copies only that path
+ *       (d = depth)</li>
+ *   <li>Add left/right child: O(d) — same index-assisted path copy</li>
+ *   <li>Set left/right: O(d) plus a duplicate-ID check on the incoming subtree</li>
+ *   <li>Remove node: O(d) plus the removed subtree's index entries</li>
+ *   <li>DFS / BFS / in-order traversal: O(n)</li>
+ *   <li>Node lookup ({@link NodeManager#getNode}): O(n)</li>
+ * </ul>
  *
  * <h2>Thread Safety</h2>
  * <p>
