@@ -3,8 +3,8 @@ package org.pvb.persistenttree.core;
 import org.pvb.persistenttree.api.*;
 import org.pvb.persistenttree.api.Exceptions.NodeNotFoundException;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.util.*;
+import java.util.function.UnaryOperator;
 
 /**
  * The primary implementation of {@link PersistentTree}, providing a fully persistent
@@ -85,6 +85,9 @@ import java.util.List;
  */
 public class PersistentNTree<K, T> implements PersistentTree<K, T> {
 
+    /** Child ID -> parent ID for every node in the current tree (the root maps to null). */
+    private final Map<NodeID, NodeID> parents = new HashMap<>();
+
     /**
      * The root node of the current tree version. Updated in-place (from this object's
      * perspective) after every call to {@link #update}, {@link #addChild}, or
@@ -120,20 +123,23 @@ public class PersistentNTree<K, T> implements PersistentTree<K, T> {
      *
      * @param data the data payload for the root node; may be {@code null}
      */
+    PersistentNTree(PersistentDataNode<T> existingRoot) {
+        root = existingRoot;
+        nodeManager = new DefaultNodeManager<>(existingRoot);
+        versionManager = new DefaultVersionManager<>();
+        index(root);
+    }
     PersistentNTree(T data) {
         root = new PDataNode<>(NodeID.generateUUID(), data);
         nodeManager = new DefaultNodeManager<>(root);
         versionManager = new DefaultVersionManager<>();
+        index(root);
     }
     PersistentNTree(NodeID rootId, T data) {
         root = new PDataNode<>(rootId, data);
         nodeManager = new DefaultNodeManager<>(root);
         versionManager = new DefaultVersionManager<>();
-    }
-    PersistentNTree(PersistentDataNode<T> existingRoot) {
-        root = existingRoot;
-        nodeManager = new DefaultNodeManager<>(existingRoot);
-        versionManager = new DefaultVersionManager<>();
+        index(root);
     }
     /** {@inheritDoc} */
     @Override
@@ -145,70 +151,6 @@ public class PersistentNTree<K, T> implements PersistentTree<K, T> {
     @Override
     public VersionManager<K, T> getVersionManager() {
         return versionManager;
-    }
-
-    /**
-     * Recursively searches for the node with the given {@code id} and, when found,
-     * returns a new node with the same {@link NodeID} and children but with
-     * {@code newData} as the payload. Ancestors of the modified node are also
-     * recreated to reflect the change (path-copying).
-     *
-     * <h4>Algorithm</h4>
-     * <ol>
-     *   <li>If {@code root} is {@code null}, return {@code null} (exhausted branch).</li>
-     *   <li>If this node's ID matches {@code id}, create and return a new
-     *       {@link PDataNode} with {@code newData}, keeping the same ID and children.</li>
-     *   <li>Otherwise, recurse into each child:
-     *     <ul>
-     *       <li>If the recursive call returns the same child reference (no change in
-     *           that subtree), add the original child to the new children list.</li>
-     *       <li>If a different node is returned (the change was within this subtree),
-     *           add the new node and mark {@code updated = true}.</li>
-     *     </ul>
-     *   </li>
-     *   <li>If no child was updated ({@code updated == false}), return the original
-     *       {@code root} unchanged (preserves structural sharing at this level).</li>
-     *   <li>Otherwise, return a new {@link PDataNode} for this ancestor with the
-     *       updated children list.</li>
-     * </ol>
-     *
-     * <p><b>Complexity:</b> O(n) in the worst case.</p>
-     *
-     * @param id      the target node's {@link NodeID}
-     * @param root    the current subtree root to search within
-     * @param newData the new data to assign to the target node
-     * @return the updated subtree root (a new node if anything changed, the original
-     *         node if nothing changed within this subtree)
-     *
-     */
-
-    private PersistentDataNode<T> updateHelper(NodeID id, PersistentDataNode<T> root, T newData) {
-        if (root == null) {
-            return null;
-        }
-        if (root.getID().equals(id)) {
-            return new PDataNode<>(id, newData, root.getChildren());
-        }
-
-        List<PersistentDataNode<T>> updatedList = new ArrayList<>(0);
-        boolean updated = false;
-
-        for (PersistentDataNode<T> n : root.getChildren()) {
-            PersistentDataNode<T> node = updateHelper(id, n, newData);
-
-            if (node == n) {
-                updatedList.add(n);
-            } else {
-                updatedList.add(node);
-                updated = true;
-            }
-        }
-
-        if (!updated) {
-            return root;
-        } else {
-            return new PDataNode<>(root.getID(), root.getData(), updatedList);
-        }
     }
 
     /**
@@ -227,100 +169,9 @@ public class PersistentNTree<K, T> implements PersistentTree<K, T> {
      */
     @Override
     public PersistentDataNode<T> update(NodeID id, T data) {
-        PersistentDataNode<T> newRoot = updateHelper(id, this.root, data);
-
-        if (newRoot == root) {
-            throw new NodeNotFoundException("Node not found with ID: " + id.id());
-        }
-
-        ((DefaultNodeManager<T>) nodeManager).updateRoot(newRoot);
-        this.root = newRoot;
-        return newRoot;
-    }
-
-    /**
-     * Internal carrier for the result of {@link #addChildHelper}, bundling the
-     * newly assigned {@link NodeID} with the updated subtree root.
-     *
-     * <p>Using a record eliminates the need for a mutable out-parameter or a
-     * two-element array while keeping the helper method's return type expressive.</p>
-     *
-     * @param id    the {@link NodeID} assigned to the new child node
-     * @param child the updated subtree root that now contains the new child
-     */
-    private record NewChild<T>(NodeID id, PersistentDataNode<T> child) {}
-
-    /**
-     * Recursively searches for the parent node with the given {@code parentID} and,
-     * when found, appends a new child node to it. Returns a {@link NewChild} record
-     * containing the new child's ID and the updated subtree root, or {@code null}
-     * if {@code parentID} was not found within this subtree.
-     *
-     * <h4>Algorithm</h4>
-     * <ol>
-     *   <li>If {@code root} is {@code null}, return {@code null}.</li>
-     *   <li>If this node's ID matches {@code parentID}:
-     *     <ul>
-     *       <li>Create a new child {@link PDataNode} with a freshly generated
-     *           {@link NodeID} and {@code data}.</li>
-     *       <li>Append it to a copy of the current children list.</li>
-     *       <li>Return a {@link NewChild} with the new child's ID and a recreated
-     *           parent node.</li>
-     *     </ul>
-     *   </li>
-     *   <li>Otherwise, recurse into each child. If a non-null {@link NewChild} is
-     *       returned, the parent was found somewhere in that subtree:
-     *     <ul>
-     *       <li>Replace the old child with {@code result.child()} in the accumulated
-     *           children list.</li>
-     *       <li>Propagate the new child's ID upward by returning a new
-     *           {@link NewChild} with the updated subtree root for this level.</li>
-     *     </ul>
-     *   </li>
-     *   <li>If no child subtree contained the parent, return {@code null}.</li>
-     * </ol>
-     *
-     * @param parentID the {@link NodeID} of the parent to search for
-     * @param data     the data for the new child node
-     * @param root     the current subtree root to search within
-     * @return a {@link NewChild} containing the new child's ID and the updated subtree
-     *         root, or {@code null} if {@code parentID} was not found in this subtree
-     */
-    private NewChild<T> addChildHelper(NodeID parentID, T data, PersistentDataNode<T> root) {
-        if (root == null) return null;
-
-        if (root.getID().equals(parentID)) {
-            List<PersistentDataNode<T>> list = new ArrayList<>(root.getChildren());
-
-            NodeID newId = NodeID.generateUUID();
-            PersistentDataNode<T> newNode = new PDataNode<>(newId, data);
-
-            list.add(newNode);
-
-            return new NewChild<>(newId,
-                    new PDataNode<>(parentID, root.getData(), list));
-        }
-
-        List<PersistentDataNode<T>> updatedList = new ArrayList<>();
-        boolean updated = false;
-        NodeID foundId = null;
-
-        for (PersistentDataNode<T> n : root.getChildren()) {
-            NewChild<T> result = addChildHelper(parentID, data, n);
-
-            if (result == null) {
-                updatedList.add(n);
-            } else {
-                updatedList.add(result.child());
-                foundId = result.id();
-                updated = true;
-            }
-        }
-
-        if (!updated) return null;
-
-        return new NewChild<>(foundId,
-                new PDataNode<>(root.getID(), root.getData(), updatedList));
+        requireNode(id);
+        replace(id, n -> new PDataNode<>(id, data, n.getChildren()));
+        return root;
     }
 
     /**
@@ -338,16 +189,7 @@ public class PersistentNTree<K, T> implements PersistentTree<K, T> {
      */
     @Override
     public NodeID addChild(NodeID parentID, T data) {
-        NewChild<T> result = addChildHelper(parentID, data, this.root);
-
-        if (result == null) {
-            throw new NodeNotFoundException("Parent node not found with ID: " + parentID.id());
-        }
-
-        this.root = result.child();
-        ((DefaultNodeManager<T>) nodeManager).updateRoot(this.root);
-
-        return result.id();
+        return addChildWithId(parentID, NodeID.generateUUID(), data);
     }
 
     /**
@@ -448,18 +290,10 @@ public class PersistentNTree<K, T> implements PersistentTree<K, T> {
      */
     @Override
     public PersistentDataNode<T> removeNode(NodeID id) {
-        lastRemoveFound = false;
-
-        PersistentDataNode<T> n = removeHelper(id, this.root);
-
-        if (!lastRemoveFound) {
-            throw new NodeNotFoundException("Node not found with ID: " + id.id());
-        }
-
-        this.root = n;
-        ((DefaultNodeManager<T>) nodeManager).updateRoot(n);
-
-        return n;
+        requireNode(id);
+        PersistentDataNode<T> removed = replace(id, n -> null);
+        unindex(removed);
+        return root;
     }
 
     /**
@@ -542,41 +376,81 @@ public class PersistentNTree<K, T> implements PersistentTree<K, T> {
     }
 
     public NodeID addChildWithId(NodeID parentID, NodeID childID, T data) {
-        NewChild<T> result = addChildWithIdHelper(parentID, childID, data, this.root);
-        if (result == null) {
-            throw new NodeNotFoundException("Parent node not found with ID: " + parentID.id());
+        requireNode(parentID);
+        if (parents.containsKey(childID)) {
+            throw new IllegalArgumentException("Duplicate node ID: " + childID.id());
         }
-        this.root = result.child();
-        ((DefaultNodeManager<T>) nodeManager).updateRoot(this.root);
-        return result.id();
+        replace(parentID, parent -> {
+            List<PersistentDataNode<T>> children = new ArrayList<>(parent.getChildren());
+            children.add(new PDataNode<>(childID, data));
+            return new PDataNode<>(parentID, parent.getData(), children);
+        });
+        parents.put(childID, parentID);
+        return childID;
     }
 
-    private NewChild<T> addChildWithIdHelper(NodeID parentID, NodeID childID, T data, PersistentDataNode<T> root) {
-        if (root == null) return null;
+    private void requireNode(NodeID id) {
+        if (!parents.containsKey(id)) {
+            throw new NodeNotFoundException("Node not found with ID: " + id.id());
+        }
+    }
 
-        if (root.getID().equals(parentID)) {
-            List<PersistentDataNode<T>> list = new ArrayList<>(root.getChildren());
-            PersistentDataNode<T> newNode = new PDataNode<>(childID, data);
-            list.add(newNode);
-            return new NewChild<>(childID, new PDataNode<>(parentID, root.getData(), list));
+    /**
+     * Path-copies from the root to {@code id}, using the index instead of a search.
+     * A null result from {@code change} removes the node. Returns the old node.
+     */
+    private PersistentDataNode<T> replace(NodeID id, UnaryOperator<PersistentDataNode<T>> change) {
+        Deque<NodeID> path = new ArrayDeque<>();
+        for (NodeID p = id; p != null; p = parents.get(p)) path.push(p);
+        path.pop(); // the root
+
+        List<PersistentDataNode<T>> nodes = new ArrayList<>();
+        List<Integer> positions = new ArrayList<>();
+        PersistentDataNode<T> current = root;
+        for (NodeID next : path) {
+            List<PersistentDataNode<T>> children = current.getChildren();
+            int i = 0;
+            while (!children.get(i).getID().equals(next)) i++;
+            nodes.add(current);
+            positions.add(i);
+            current = children.get(i);
         }
 
-        List<PersistentDataNode<T>> updatedList = new ArrayList<>();
-        boolean updated = false;
-        NodeID foundId = null;
+        PersistentDataNode<T> updated = change.apply(current);
+        for (int level = nodes.size() - 1; level >= 0; level--) {
+            PersistentDataNode<T> node = nodes.get(level);
+            List<PersistentDataNode<T>> children = new ArrayList<>(node.getChildren());
+            if (updated == null) children.remove((int) positions.get(level));
+            else children.set(positions.get(level), updated);
+            updated = new PDataNode<>(node.getID(), node.getData(), children);
+        }
+        root = updated;
+        ((DefaultNodeManager<T>) nodeManager).updateRoot(root);
+        return current;
+    }
 
-        for (PersistentDataNode<T> n : root.getChildren()) {
-            NewChild<T> result = addChildWithIdHelper(parentID, childID, data, n);
-            if (result == null) {
-                updatedList.add(n);
-            } else {
-                updatedList.add(result.child());
-                foundId = result.id();
-                updated = true;
+    private void index(PersistentDataNode<T> start) {
+        if (start == null) return;
+        parents.put(start.getID(), null);
+        Deque<PersistentDataNode<T>> stack = new ArrayDeque<>();
+        stack.push(start);
+        while (!stack.isEmpty()) {
+            PersistentDataNode<T> node = stack.pop();
+            for (PersistentDataNode<T> child : node.getChildren()) {
+                parents.put(child.getID(), node.getID());
+                stack.push(child);
             }
         }
-
-        if (!updated) return null;
-        return new NewChild<>(foundId, new PDataNode<>(root.getID(), root.getData(), updatedList));
     }
+
+    private void unindex(PersistentDataNode<T> start) {
+        Deque<PersistentDataNode<T>> stack = new ArrayDeque<>();
+        stack.push(start);
+        while (!stack.isEmpty()) {
+            PersistentDataNode<T> node = stack.pop();
+            parents.remove(node.getID());
+            node.getChildren().forEach(stack::push);
+        }
+    }
+
 }
